@@ -1,0 +1,21 @@
+[package]
+name = "stremio-update-tool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+hex = "0.4"
+reqwest = { version = "0.12", features = ["blocking"] }
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+stremio-updater = { path = "../stremio-updater", features = ["signing"] }
+tempfile = "3"
+time = { version = "0.3", features = ["formatting", "parsing"] }
+url = "2"

@@ -1,0 +1,42 @@
+[package]
+name = "stremio-updater"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+signing = ["dep:getrandom", "dep:rand_core", "slh-dsa/zeroize"]
+test-roots = []
+
+[dependencies]
+base64 = "0.22"
+ed25519-dalek = "2.2"
+getrandom = { version = "0.4", features = ["sys_rng"], optional = true }
+hex = "0.4"
+rand_core = { version = "0.10", optional = true }
+reqwest = { version = "0.12", features = ["blocking"] }
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+slh-dsa = "=0.2.0"
+thiserror = "2"
+time = { version = "0.3", features = ["parsing"] }
+url = { version = "2", features = ["serde"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.9"
+plist = "1"
+security-framework = "2.11"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_WinTrust", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_Storage_FileSystem"] }
+
+[[test]]
+name = "verify"
+required-features = ["signing", "test-roots"]
+
+[dev-dependencies]
+time = { version = "0.3", features = ["formatting", "parsing"] }

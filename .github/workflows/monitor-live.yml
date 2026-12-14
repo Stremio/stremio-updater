@@ -1,0 +1,39 @@
+name: Monitor live updates
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-live:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p stremio-update-tool
+      - name: Verify live descriptors and installers
+        shell: bash
+        run: ./target/release/stremio-update-tool verify-live --warn-expiry-days 180 | tee "$RUNNER_TEMP/verify-live.txt"
+      - name: Notify Slack
+        if: failure()
+        shell: bash
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUNNER: ${{ matrix.os }}
+        run: |
+          if [ -z "$SLACK_WEBHOOK_URL" ]; then
+            exit 0
+          fi
+          summary="$(grep -E '^(FAIL|WARN)' "$RUNNER_TEMP/verify-live.txt" | head -20 || true)"
+          payload="$(jq -n --arg text "Stremio update monitor failed on $RUNNER: $RUN_URL"$'\n'"$summary" '{text: $text}')"
+          curl -fsS -X POST -H 'Content-Type: application/json' --data "$payload" "$SLACK_WEBHOOK_URL"

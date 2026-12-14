@@ -1,0 +1,119 @@
+name: Publish update descriptor
+
+on:
+  workflow_dispatch:
+    inputs:
+      product:
+        description: Product
+        required: true
+        type: choice
+        options: [stremio-shell-macos, stremio-shell-ng]
+      tag:
+        description: Release tag (vX.Y.Z)
+        required: true
+        type: string
+      action:
+        description: Publish an rc descriptor or promote the rc to stable
+        required: true
+        type: choice
+        options: [rc, promote]
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AWS_REGION: eu-west-1
+  PRODUCT: ${{ inputs.product }}
+  TAG: ${{ inputs.tag }}
+
+jobs:
+  verify-macos:
+    if: inputs.product == 'stremio-shell-macos'
+    runs-on: macos-latest
+    outputs:
+      x64_sha256: ${{ steps.verify.outputs.x64_sha256 }}
+      arm64_sha256: ${{ steps.verify.outputs.arm64_sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      - run: cargo build --release -p stremio-update-tool
+      - id: verify
+        shell: bash
+        run: ./.github/scripts/verify-installers.sh dmg
+  verify-windows:
+    if: inputs.product == 'stremio-shell-ng'
+    runs-on: windows-latest
+    outputs:
+      x64_sha256: ${{ steps.verify.outputs.x64_sha256 }}
+      arm64_sha256: ${{ steps.verify.outputs.arm64_sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      - run: cargo build --release -p stremio-update-tool
+      - id: verify
+        shell: bash
+        run: ./.github/scripts/verify-installers.sh exe
+  sign-and-publish:
+    needs: [verify-macos, verify-windows]
+    if: always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    runs-on: ubuntu-latest
+    environment: update-signing
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      - run: cargo build --release -p stremio-update-tool
+      - name: Sign and upload
+        shell: bash
+        env:
+          RELEASE_SIGNING_KEY_JSON: ${{ secrets.RELEASE_SIGNING_KEY_JSON }}
+          DELEGATION_DSSE_JSON: ${{ vars.DELEGATION_DSSE_JSON || secrets.DELEGATION_DSSE_JSON }}
+          X64_SHA256: ${{ needs.verify-macos.outputs.x64_sha256 || needs.verify-windows.outputs.x64_sha256 }}
+          ARM64_SHA256: ${{ needs.verify-macos.outputs.arm64_sha256 || needs.verify-windows.outputs.arm64_sha256 }}
+          ACTION: ${{ inputs.action }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [ -z "$X64_SHA256" ] || [ -z "$ARM64_SHA256" ]; then
+            echo "missing OS verification results" >&2
+            exit 1
+          fi
+          key="$RUNNER_TEMP/release.key.json"
+          delegation="$RUNNER_TEMP/delegation.dsse.json"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$RELEASE_SIGNING_KEY_JSON" > "$key"
+          printf '%s' "$DELEGATION_DSSE_JSON" > "$delegation"
+          if [ "$ACTION" = promote ]; then
+            command=(promote)
+          else
+            command=(publish --channel rc)
+          fi
+          ./target/release/stremio-update-tool "${command[@]}" \
+            --product "$PRODUCT" \
+            --tag "$TAG" \
+            --delegation "$delegation" \
+            --release-key "$key" \
+            --skip-os-verify \
+            --verified-sha256 "x64=$X64_SHA256" \
+            --verified-sha256 "arm64=$ARM64_SHA256"
