@@ -105,7 +105,7 @@ pub fn run(args: VerifyLiveArgs) -> Result<ExitCode> {
         root_keys,
         ..TrustPolicy::production()
     };
-    let mut os_results: HashMap<String, Result<String, String>> = HashMap::new();
+    let mut os_results: HashMap<(String, String, String), Result<String, String>> = HashMap::new();
     let mut results = Vec::new();
     for host in DEFAULT_CHECK_HOSTS {
         for product in Product::ALL {
@@ -138,11 +138,15 @@ pub fn run(args: VerifyLiveArgs) -> Result<ExitCode> {
                                     .push(format!("delegation expires in {days_left} days"));
                             }
                             if !args.skip_download && product.is_native_host() {
-                                let outcome =
-                                    os_results.entry(release.sha256.clone()).or_insert_with(|| {
-                                        download_and_verify(&release, &policy)
-                                            .map_err(|e| format!("{e:#}"))
-                                    });
+                                let cache_key = (
+                                    release.url.to_string(),
+                                    release.version.to_string(),
+                                    release.sha256.clone(),
+                                );
+                                let outcome = os_results.entry(cache_key).or_insert_with(|| {
+                                    download_and_verify(&release, &policy)
+                                        .map_err(|e| format!("{e:#}"))
+                                });
                                 match outcome {
                                     Ok(summary) => result.os_verified = Some(summary.clone()),
                                     Err(error) => {

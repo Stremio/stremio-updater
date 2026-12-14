@@ -50,6 +50,10 @@ mod tests {
         assert_eq!(policy.min_delegation_seq, 1);
         assert_eq!(policy.check_hosts, DEFAULT_CHECK_HOSTS);
         assert_eq!(policy.download_origin.as_str(), "https://dl.strem.io/");
-        assert!(policy.build_time_unix > 1_700_000_000);
+        if let Ok(epoch) = std::env::var("SOURCE_DATE_EPOCH") {
+            assert_eq!(policy.build_time_unix, epoch.parse::<i64>().unwrap());
+        } else {
+            assert!(policy.build_time_unix > 1_700_000_000);
+        }
     }
 }

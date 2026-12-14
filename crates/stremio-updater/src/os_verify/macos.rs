@@ -58,19 +58,42 @@ pub fn verify_macos_app(
 
 struct Mount {
     point: PathBuf,
+    mounted: bool,
 }
 
-impl Drop for Mount {
-    fn drop(&mut self) {
-        let _ = Command::new(HDIUTIL)
+impl Mount {
+    fn unmount(mut self) -> Result<(), UpdaterError> {
+        self.mounted = false;
+        let output = Command::new(HDIUTIL)
             .arg("detach")
             .arg("-force")
             .arg(&self.point)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        let _ = std::fs::remove_dir(&self.point);
+            .output()?;
+        if !output.status.success() {
+            return Err(os_error(
+                "hdiutil detach",
+                String::from_utf8_lossy(&output.stderr).trim(),
+            ));
+        }
+        std::fs::remove_dir(&self.point)?;
+        Ok(())
+    }
+}
+
+impl Drop for Mount {
+    fn drop(&mut self) {
+        if self.mounted {
+            let _ = Command::new(HDIUTIL)
+                .arg("detach")
+                .arg("-force")
+                .arg(&self.point)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            let _ = std::fs::remove_dir(&self.point);
+        }
     }
 }
 
@@ -85,7 +108,6 @@ pub fn verify_macos_dmg(
     let point =
         std::env::temp_dir().join(format!("stremio-updater-{}-{nanos}", std::process::id()));
     std::fs::create_dir(&point)?;
-    let mount = Mount { point };
     let output = Command::new(HDIUTIL)
         .args([
             "attach",
@@ -94,17 +116,28 @@ pub fn verify_macos_dmg(
             "-noautoopen",
             "-mountpoint",
         ])
-        .arg(&mount.point)
+        .arg(&point)
         .arg(dmg_path)
         .stdin(Stdio::null())
         .output()?;
     if !output.status.success() {
+        let _ = std::fs::remove_dir(&point);
         return Err(os_error(
             "hdiutil attach",
             String::from_utf8_lossy(&output.stderr).trim(),
         ));
     }
-    verify_macos_app(&mount.point.join("Stremio.app"), expected_version)
+    let mount = Mount {
+        point,
+        mounted: true,
+    };
+    let verified = verify_macos_app(&mount.point.join("Stremio.app"), expected_version);
+    let unmounted = mount.unmount();
+    match (verified, unmounted) {
+        (Ok(v), Ok(())) => Ok(v),
+        (Err(e), _) => Err(e),
+        (Ok(_), Err(e)) => Err(e),
+    }
 }
 
 #[cfg(test)]

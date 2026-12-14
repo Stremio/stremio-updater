@@ -98,7 +98,6 @@ mod signing {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use ed25519_dalek::Signer;
     use getrandom::SysRng;
-    use rand_core::UnwrapErr;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
     use slh_dsa::{signature::RandomizedSigner, Sha2_128s};
 
@@ -121,11 +120,18 @@ mod signing {
 
     impl CompositeKeypair {
         pub fn generate() -> Result<Self, UpdaterError> {
-            let mut seed = [0u8; 32];
-            getrandom::fill(&mut seed).map_err(|e| UpdaterError::KeyGeneration(e.to_string()))?;
+            let mut entropy = [0u8; 80];
+            getrandom::fill(&mut entropy)
+                .map_err(|e| UpdaterError::KeyGeneration(e.to_string()))?;
+            let ed_seed: [u8; 32] = entropy[0..32].try_into().expect("32-byte slice");
+            let slh_dsa = slh_dsa::SigningKey::<Sha2_128s>::slh_keygen_internal(
+                &entropy[32..48],
+                &entropy[48..64],
+                &entropy[64..80],
+            );
             Ok(Self {
-                ed25519: ed25519_dalek::SigningKey::from_bytes(&seed),
-                slh_dsa: slh_dsa::SigningKey::new(&mut UnwrapErr(SysRng)),
+                ed25519: ed25519_dalek::SigningKey::from_bytes(&ed_seed),
+                slh_dsa,
             })
         }
 

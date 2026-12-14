@@ -155,10 +155,16 @@ fn check_release(
     }
     let version = Version::parse(&release.version)
         .map_err(|e| UpdaterError::Release(format!("invalid version: {e}")))?;
+    if ctx.channel == "stable" && !version.pre.is_empty() {
+        return Err(UpdaterError::Release(format!(
+            "prerelease version {version} is not allowed on stable channel"
+        )));
+    }
+    let ordering = version.cmp_precedence(&ctx.current_version);
     let acceptable = if ctx.allow_same_version {
-        version >= ctx.current_version
+        ordering.is_ge()
     } else {
-        version > ctx.current_version
+        ordering.is_gt()
     };
     if !acceptable {
         return Err(UpdaterError::Downgrade {

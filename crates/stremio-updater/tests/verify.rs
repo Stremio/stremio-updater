@@ -395,6 +395,29 @@ fn downgrade_and_same_version() {
     prerelease.version = "5.0.0-rc.1".into();
     assert!(matches!(
         verify_with_release(&prerelease),
+        Err(UpdaterError::Release(_))
+    ));
+    prerelease.version = "5.2.0-rc.1".into();
+    assert!(matches!(
+        verify_with_release(&prerelease),
+        Err(UpdaterError::Release(_))
+    ));
+    let mut rc_release = prerelease.clone();
+    rc_release.channel = "rc".into();
+    let k = keys();
+    let rc_env = sign_json(RELEASE_PAYLOAD_TYPE, &rc_release, &[&k.release]);
+    let mut rc_ctx = ctx();
+    rc_ctx.channel = "rc".into();
+    verify_descriptor_bytes(
+        &descriptor(&k.default_delegation, &rc_env),
+        &rc_ctx,
+        &policy(),
+    )
+    .unwrap();
+    let mut build_meta = release_payload();
+    build_meta.version = "5.0.0+build.2".into();
+    assert!(matches!(
+        verify_with_release(&build_meta),
         Err(UpdaterError::Downgrade { .. })
     ));
     prerelease.version = "not-a-version".into();

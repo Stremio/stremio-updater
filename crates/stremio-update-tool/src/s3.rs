@@ -67,17 +67,33 @@ pub fn download(uri: &str, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn upload_public_json(src: &Path, uri: &str) -> Result<()> {
+pub fn upload_public_json_if_absent(src: &Path, uri: &str) -> Result<()> {
+    let rest = uri
+        .strip_prefix("s3://")
+        .context("s3 uri must start with s3://")?;
+    let (bucket, key) = rest.split_once('/').context("invalid s3 uri")?;
     let output = Command::new("aws")
-        .args(["s3", "cp", "--only-show-errors", "--acl", "public-read"])
-        .args(["--content-type", "application/json"])
+        .args([
+            "s3api",
+            "put-object",
+            "--bucket",
+            bucket,
+            "--key",
+            key,
+            "--acl",
+            "public-read",
+            "--content-type",
+            "application/json",
+            "--if-none-match",
+            "*",
+            "--body",
+        ])
         .arg(src)
-        .arg(uri)
         .output()
         .context("run aws cli")?;
     if !output.status.success() {
         bail!(
-            "aws s3 cp to {uri} failed: {}",
+            "aws s3api put-object to {uri} failed: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }

@@ -309,6 +309,31 @@ pub fn self_verify(
             artifact.file_name
         );
     }
+    let outer: serde_json::Value = serde_json::from_slice(&descriptor.json)
+        .with_context(|| format!("parse outer JSON of {}", descriptor.name))?;
+    let expected_outer_arch = if descriptor.name == format!("{}.json", target.tag) {
+        ""
+    } else {
+        descriptor.signed_arch
+    };
+    let expected_url = format!(
+        "{DEFAULT_DOWNLOAD_ORIGIN}{}/{}/{}",
+        target.product.name(),
+        target.tag,
+        artifact.file_name
+    );
+    if outer["version"].as_str() != Some(&version.to_string())
+        || outer["tag"].as_str() != Some(target.tag)
+        || outer["arch"].as_str() != Some(expected_outer_arch)
+        || outer["files"][0]["url"].as_str() != Some(&expected_url)
+        || outer["files"][0]["checksum"].as_str() != Some(&artifact.sha256)
+        || outer["files"][0]["os"].as_str() != Some(target.product.os())
+    {
+        bail!(
+            "{} outer legacy fields do not match release",
+            descriptor.name
+        );
+    }
     Ok(())
 }
 
@@ -512,15 +537,30 @@ fn run(args: &CommonArgs, channel: Channel, promote: bool) -> Result<()> {
         eprintln!("dry run: nothing uploaded");
         return Ok(());
     }
+    let mut pending = Vec::new();
     for descriptor in &descriptors {
         let uri = format!("{destination}{}", descriptor.name);
         if s3::exists(&uri)? {
-            bail!("{uri} already exists; descriptors are immutable");
+            let existing_path = work.path().join(format!("existing-{}", descriptor.name));
+            s3::download(&uri, &existing_path)?;
+            let existing_file = DescriptorFile {
+                name: descriptor.name.clone(),
+                signed_arch: descriptor.signed_arch,
+                json: std::fs::read(&existing_path)?,
+            };
+            let artifact = artifacts
+                .iter()
+                .find(|a| a.arch == descriptor.signed_arch)
+                .context("descriptor without artifact")?;
+            self_verify(&existing_file, target, artifact, &policy, now)
+                .with_context(|| format!("{uri} already exists with conflicting release data"))?;
+            eprintln!("already published and verified {uri}");
+        } else {
+            pending.push((descriptor, uri));
         }
     }
-    for descriptor in &descriptors {
-        let uri = format!("{destination}{}", descriptor.name);
-        s3::upload_public_json(&out_dir.join(&descriptor.name), &uri)?;
+    for (descriptor, uri) in pending {
+        s3::upload_public_json_if_absent(&out_dir.join(&descriptor.name), &uri)?;
         eprintln!("uploaded {uri}");
     }
     Ok(())
