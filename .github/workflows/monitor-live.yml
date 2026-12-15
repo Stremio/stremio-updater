@@ -28,30 +28,143 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p stremio-update-tool
       - name: Verify live descriptors and installers
+        id: verify
         shell: bash
-        run: ./target/release/stremio-update-tool verify-live --warn-expiry-days 180 2>&1 | tee "$RUNNER_TEMP/verify-live.txt"
+        env:
+          RUNNER: ${{ matrix.os }}
+        run: |
+          set +e
+          ./target/release/stremio-update-tool verify-live --warn-expiry-days 180 --json > "$RUNNER_TEMP/verify-live.json"
+          code=$?
+          set -e
+          py="$(command -v python3 || command -v python)"
+          "$py" - "$RUNNER_TEMP/verify-live.json" "$RUNNER" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json, sys
+          path, runner = sys.argv[1], sys.argv[2]
+          try:
+              rows = json.load(open(path))
+          except Exception:
+              print(f"### {runner}\nFailed before producing JSON output.")
+              sys.exit(0)
+          print(f"### {runner}")
+          print("| Status | Host | Product | Channel | Arch | Detail |")
+          print("| --- | --- | --- | --- | --- | --- |")
+          for r in rows:
+              status = "FAIL" if not r["ok"] else ("WARN" if r["warnings"] else "OK")
+              detail = r["error"] or (f"v{r['version']}" if r["version"] else "")
+              if r["warnings"]:
+                  detail = f"{detail} ({'; '.join(r['warnings'])})".strip()
+              print(f"| {status} | {r['host']} | {r['product']} | {r['channel']} | {r['arch']} | {detail} |")
+          PY
+          exit "$code"
+      - name: Upload verification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-live-${{ matrix.os }}
+          path: ${{ runner.temp }}/verify-live.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+  notify-slack:
+    needs: [verify-live]
+    if: always() && needs.verify-live.result == 'failure'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: reports
+          pattern: verify-live-*
       - name: Notify Slack
-        if: failure()
         shell: bash
         env:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
           SLACK_CHANNEL: ${{ secrets.SLACK_CHANNEL || vars.SLACK_CHANNEL }}
           TEST_MODE: ${{ inputs.test_mode }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          RUNNER: ${{ matrix.os }}
         run: |
           if [ -z "$SLACK_WEBHOOK_URL" ]; then
             exit 0
           fi
-          summary="$(grep -E '^(FAIL|WARN|error:)' "$RUNNER_TEMP/verify-live.txt" | head -20 || true)"
-          prefix=""
-          if [ "$TEST_MODE" = "true" ]; then
-            prefix="[TEST] "
-          fi
-          text="${prefix}Stremio update monitor failed on $RUNNER: $RUN_URL"$'\n'"$summary"
-          if [ -n "$SLACK_CHANNEL" ]; then
-            payload="$(jq -n --arg channel "$SLACK_CHANNEL" --arg text "$text" '{channel: $channel, text: $text, unfurl_links: false, unfurl_media: false}')"
-          else
-            payload="$(jq -n --arg text "$text" '{text: $text, unfurl_links: false, unfurl_media: false}')"
-          fi
+          payload="$(python3 - <<'PY'
+          import collections, glob, json, os
+
+          run_url = os.environ["RUN_URL"]
+          test_mode = os.environ.get("TEST_MODE") == "true"
+          channel = os.environ.get("SLACK_CHANNEL", "").strip()
+
+          fail_groups = collections.OrderedDict()
+          warn_groups = collections.OrderedDict()
+          failed_runners = set()
+          total_fails = 0
+          total_warns = 0
+
+          for path in sorted(glob.glob("reports/verify-live-*/verify-live.json")):
+              runner = os.path.basename(os.path.dirname(path)).removeprefix("verify-live-")
+              try:
+                  rows = json.load(open(path))
+              except Exception:
+                  continue
+              for r in rows:
+                  target = f"{r['product']} {r['channel']}/{r['arch']}"
+                  if not r.get("ok"):
+                      total_fails += 1
+                      failed_runners.add(runner)
+                      err = r.get("error") or "unknown error"
+                      g = fail_groups.setdefault(err, {"products": set(), "hosts": set(), "count": 0})
+                      g["products"].add(r["product"])
+                      g["hosts"].add(r["host"])
+                      g["count"] += 1
+                  for w in r.get("warnings") or []:
+                      total_warns += 1
+                      g = warn_groups.setdefault(w, {"products": set(), "hosts": set(), "count": 0})
+                      g["products"].add(r["product"])
+                      g["hosts"].add(r["host"])
+                      g["count"] += 1
+
+          prefix = "[TEST] " if test_mode else ""
+          if total_fails > 0:
+              title = f"{prefix}Stremio update monitor failed"
+              color = "#d93025"
+          elif total_warns > 0:
+              title = f"{prefix}Stremio update monitor warning"
+              color = "#f9ab00"
+          else:
+              title = f"{prefix}Stremio update monitor job failed"
+              color = "#d93025"
+
+          lines = []
+          for label, groups in [("FAIL", fail_groups), ("WARN", warn_groups)]:
+              for msg, info in list(groups.items())[:6]:
+                  prods = ", ".join(sorted(info["products"]))
+                  hosts = f"{len(info['hosts'])} hosts" if len(info["hosts"]) > 1 else next(iter(info["hosts"]))
+                  lines.append(f"• *{label}* ({prods}, {hosts}, {info['count']} checks): {msg}")
+              if len(groups) > 6:
+                  lines.append(f"• …and {len(groups) - 6} more {label.lower()} error types")
+
+          if not lines:
+              lines.append("• Runner failed before producing a verification report.")
+
+          runners_note = f" on {', '.join(sorted(failed_runners))}" if failed_runners else ""
+          summary = f"{total_fails} failed, {total_warns} warnings{runners_note} · <{run_url}|View full table & logs>"
+          body = summary + "\n" + "\n".join(lines)
+
+          msg = {
+              "unfurl_links": False,
+              "unfurl_media": False,
+              "attachments": [
+                  {
+                      "color": color,
+                      "title": title,
+                      "title_link": run_url,
+                      "text": body,
+                      "mrkdwn_in": ["text"],
+                  }
+              ],
+          }
+          if channel:
+              msg["channel"] = channel
+          print(json.dumps(msg))
+          PY
+          )"
           curl -fsS -X POST -H 'Content-Type: application/json' --data "$payload" "$SLACK_WEBHOOK_URL"
