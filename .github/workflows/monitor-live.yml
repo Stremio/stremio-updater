@@ -23,18 +23,24 @@ jobs:
       - run: cargo build --release -p stremio-update-tool
       - name: Verify live descriptors and installers
         shell: bash
-        run: ./target/release/stremio-update-tool verify-live --warn-expiry-days 180 | tee "$RUNNER_TEMP/verify-live.txt"
+        run: ./target/release/stremio-update-tool verify-live --warn-expiry-days 180 2>&1 | tee "$RUNNER_TEMP/verify-live.txt"
       - name: Notify Slack
         if: failure()
         shell: bash
         env:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          SLACK_CHANNEL: ${{ vars.SLACK_CHANNEL }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           RUNNER: ${{ matrix.os }}
         run: |
           if [ -z "$SLACK_WEBHOOK_URL" ]; then
             exit 0
           fi
-          summary="$(grep -E '^(FAIL|WARN)' "$RUNNER_TEMP/verify-live.txt" | head -20 || true)"
-          payload="$(jq -n --arg text "Stremio update monitor failed on $RUNNER: $RUN_URL"$'\n'"$summary" '{text: $text}')"
+          summary="$(grep -E '^(FAIL|WARN|error:)' "$RUNNER_TEMP/verify-live.txt" | head -20 || true)"
+          text="Stremio update monitor failed on $RUNNER: $RUN_URL"$'\n'"$summary"
+          if [ -n "$SLACK_CHANNEL" ]; then
+            payload="$(jq -n --arg channel "$SLACK_CHANNEL" --arg text "$text" '{channel: $channel, text: $text, unfurl_links: false, unfurl_media: false}')"
+          else
+            payload="$(jq -n --arg text "$text" '{text: $text, unfurl_links: false, unfurl_media: false}')"
+          fi
           curl -fsS -X POST -H 'Content-Type: application/json' --data "$payload" "$SLACK_WEBHOOK_URL"
