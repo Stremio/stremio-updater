@@ -4,6 +4,12 @@ on:
   schedule:
     - cron: "0 */6 * * *"
   workflow_dispatch:
+    inputs:
+      test_mode:
+        description: Prefix Slack alert with [TEST]
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -30,6 +36,7 @@ jobs:
         env:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
           SLACK_CHANNEL: ${{ secrets.SLACK_CHANNEL || vars.SLACK_CHANNEL }}
+          TEST_MODE: ${{ inputs.test_mode }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           RUNNER: ${{ matrix.os }}
         run: |
@@ -37,7 +44,11 @@ jobs:
             exit 0
           fi
           summary="$(grep -E '^(FAIL|WARN|error:)' "$RUNNER_TEMP/verify-live.txt" | head -20 || true)"
-          text="Stremio update monitor failed on $RUNNER: $RUN_URL"$'\n'"$summary"
+          prefix=""
+          if [ "$TEST_MODE" = "true" ]; then
+            prefix="[TEST] "
+          fi
+          text="${prefix}Stremio update monitor failed on $RUNNER: $RUN_URL"$'\n'"$summary"
           if [ -n "$SLACK_CHANNEL" ]; then
             payload="$(jq -n --arg channel "$SLACK_CHANNEL" --arg text "$text" '{channel: $channel, text: $text, unfurl_links: false, unfurl_media: false}')"
           else
