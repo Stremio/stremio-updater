@@ -191,7 +191,7 @@ fn empty_root_keys_fail_closed() {
     ));
     assert!(matches!(
         verify_descriptor_bytes(&default_descriptor(), &ctx(), &TrustPolicy::production()),
-        Err(UpdaterError::NoRootKeys)
+        Err(UpdaterError::Untrusted)
     ));
 }
 

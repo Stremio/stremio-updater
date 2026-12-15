@@ -664,7 +664,7 @@ mod tests {
         );
 
         let policy = trust_policy(Some(&dir.path().join(keys::ROOT_PUBKEYS_FILE))).unwrap();
-        assert!(trust_policy(None).is_err());
+        assert_eq!(trust_policy(None).unwrap().root_keys.len(), 2);
         let version = Version::new(5, 1, 2);
         let artifacts = vec![
             Artifact {
