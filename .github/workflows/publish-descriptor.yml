@@ -9,8 +9,9 @@ on:
         type: choice
         options: [stremio-shell-macos, stremio-shell-ng]
       tag:
-        description: Release tag (vX.Y.Z)
-        required: true
+        description: Release tag (vX.Y.Z) — leave empty for latest in S3
+        required: false
+        default: ''
         type: string
       action:
         description: Publish an rc descriptor or promote the rc to stable
@@ -25,12 +26,13 @@ permissions:
 env:
   AWS_REGION: eu-west-1
   PRODUCT: ${{ inputs.product }}
-  TAG: ${{ inputs.tag }}
+  ACTION: ${{ inputs.action }}
 
 jobs:
   verify:
     runs-on: ${{ inputs.product == 'stremio-shell-macos' && 'macos-latest' || 'windows-latest' }}
     outputs:
+      tag: ${{ steps.resolve-tag.outputs.tag }}
       x64_sha256: ${{ steps.verify.outputs.x64_sha256 }}
       arm64_sha256: ${{ steps.verify.outputs.arm64_sha256 }}
     steps:
@@ -42,10 +44,31 @@ jobs:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID || secrets.AWS_ACCESS_KEY }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY || secrets.AWS_SECRET_KEY }}
+      - name: Resolve tag
+        id: resolve-tag
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="$(./.github/scripts/resolve-tag.sh "$PRODUCT" "$ACTION" "$INPUT_TAG")"
+          echo "Resolved tag: $tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - run: cargo build --release --locked -p stremio-update-tool
       - id: verify
         shell: bash
+        env:
+          TAG: ${{ steps.resolve-tag.outputs.tag }}
         run: ./.github/scripts/verify-installers.sh ${{ inputs.product == 'stremio-shell-macos' && 'dmg' || 'exe' }}
+      - name: Write summary
+        shell: bash
+        env:
+          TAG: ${{ steps.resolve-tag.outputs.tag }}
+          X64_SHA256: ${{ steps.verify.outputs.x64_sha256 }}
+          ARM64_SHA256: ${{ steps.verify.outputs.arm64_sha256 }}
+        run: |
+          printf '%s %s (%s) — x64: `%s`, arm64: `%s`\n' \
+            "$PRODUCT" "$TAG" "$ACTION" "$X64_SHA256" "$ARM64_SHA256" >> "$GITHUB_STEP_SUMMARY"
   sign-and-publish:
     needs: verify
     runs-on: ubuntu-latest
@@ -65,13 +88,13 @@ jobs:
         env:
           RELEASE_SIGNING_KEY_JSON: ${{ secrets.RELEASE_SIGNING_KEY_JSON }}
           DELEGATION_DSSE_JSON: ${{ vars.DELEGATION_DSSE_JSON || secrets.DELEGATION_DSSE_JSON }}
+          TAG: ${{ needs.verify.outputs.tag }}
           X64_SHA256: ${{ needs.verify.outputs.x64_sha256 }}
           ARM64_SHA256: ${{ needs.verify.outputs.arm64_sha256 }}
-          ACTION: ${{ inputs.action }}
         run: |
           set -euo pipefail
           umask 077
-          if [ -z "$X64_SHA256" ] || [ -z "$ARM64_SHA256" ]; then
+          if [ -z "$TAG" ] || [ -z "$X64_SHA256" ] || [ -z "$ARM64_SHA256" ]; then
             echo "missing OS verification results" >&2
             exit 1
           fi
